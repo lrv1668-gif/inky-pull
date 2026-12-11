@@ -359,10 +359,17 @@ def test_test_buttons_uses_config_pins(tmp_path, fake_gpio, monkeypatch):
     monkeypatch.setattr(cli.signal, "pause", lambda: None, raising=False)
     assert cli.main(["test-buttons", "-c", str(_write_config(tmp_path, body))]) == 0
     (b,) = fake_gpio.instances
-    # Only buttons with an action are overridden; others keep the defaults.
     assert b.pins["C"] == 16
     assert b.pins["A"] == 5
     assert b.closed
+
+
+def test_test_buttons_uses_pins_of_buttons_without_actions(tmp_path, fake_gpio, monkeypatch):
+    body = f'url = "{URL}"\n[buttons.pins]\nC = 16\n'
+    monkeypatch.setattr(cli.signal, "pause", lambda: None, raising=False)
+    assert cli.main(["test-buttons", "-c", str(_write_config(tmp_path, body))]) == 0
+    (b,) = fake_gpio.instances
+    assert b.pins == {"A": 5, "B": 6, "C": 16, "D": 24}
 
 
 def test_test_buttons_gpio_unavailable_propagates(fake_gpio, monkeypatch):
