@@ -1,5 +1,7 @@
+import gzip
 import threading
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
@@ -291,3 +293,126 @@ def test_export_while_another_thread_fetches_a_new_url(client, monkeypatch):
     fetches[0].join(5)
     assert len(snapshot) == 3
     assert URL in poller.export()
+
+
+@respx.mock
+def test_retry_after_is_per_thread(client):
+    respx.get(URL).mock(return_value=_png(**{"retry-after": "30"}))
+    other = "http://other.example.com/frame.png"
+    respx.get(other).mock(return_value=_png(**{"retry-after": "120"}))
+    poller = Poller(client)
+    poller.fetch(URL)
+    button = threading.Thread(target=poller.fetch, args=(other,))
+    button.start()
+    button.join(5)
+    assert poller.retry_after == 30
+
+
+@respx.mock
+def test_fetch_follows_a_redirect_like_httpx():
+    moved = "http://cdn.example.com/frame.png"
+    respx.get(URL).mock(return_value=httpx.Response(302, headers={"location": moved}))
+    route = respx.get(moved).mock(return_value=_png())
+    with httpx.Client() as client:
+        poller = Poller(client, headers={"Authorization": "Bearer test"}, timeout=7)
+        assert poller.fetch(URL) is not None
+    hop = route.calls[0].request
+    assert hop.method == "GET"
+    assert "authorization" not in hop.headers  # dropped on a cross-origin hop
+    assert hop.extensions["timeout"]["read"] == 7
+
+
+@respx.mock
+def test_fetch_never_reads_a_large_redirect_body(client):
+    chunks = iter([b"x" * 1024] * 10)
+    respx.get(URL).mock(
+        return_value=httpx.Response(302, content=chunks, headers={"location": "/moved.png"})
+    )
+    respx.get("http://frame.example.com/moved.png").mock(return_value=_png())
+    assert Poller(client).fetch(URL) is not None
+    assert len(list(chunks)) == 10
+
+
+@respx.mock
+def test_fetch_stops_after_too_many_redirects():
+    route = respx.get(URL).mock(return_value=httpx.Response(302, headers={"location": URL}))
+    with httpx.Client(max_redirects=3) as client, pytest.raises(FetchError, match="more than 3"):
+        Poller(client).fetch(URL)
+    assert route.call_count == 4
+
+
+@respx.mock
+def test_fetch_asks_for_and_accepts_only_uncompressed_bodies(client):
+    zipped = httpx.Response(
+        200,
+        content=gzip.compress(png_bytes(gradient())),
+        headers={"content-type": "image/png", "content-encoding": "gzip"},
+    )
+    route = respx.get(URL).mock(side_effect=[_png(), zipped])
+    poller = Poller(client)
+    poller.fetch(URL)
+    assert route.calls[0].request.headers["accept-encoding"] == "identity"
+    with pytest.raises(FetchError, match="gzip-compressed"):
+        poller.fetch(URL, force=True)
+
+
+@respx.mock
+def test_fetch_lets_configured_headers_choose_the_encoding(client):
+    route = respx.get(URL).mock(return_value=_png())
+    Poller(client, headers={"accept-encoding": "br"}).fetch(URL)
+    assert route.calls[0].request.headers["accept-encoding"] == "br"
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    connections = 0
+
+
+class _Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"  # keep-alive
+    image = png_bytes(gradient())
+    routes = {
+        "/same.png": (304, "image/png", b""),
+        "/error.png": (503, "text/plain", b"try later"),
+        "/page.png": (200, "text/html", b"<h1>hi</h1>"),
+        "/hop.png": (302, "text/plain", b"moved"),
+        "/frame.png": (200, "image/png", image),
+    }
+
+    def setup(self):
+        super().setup()
+        self.server.connections += 1
+
+    def do_GET(self):
+        status, content_type, body = self.routes[self.path]
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        if status == 302:
+            self.send_header("Location", "/frame.png")
+        if status != 304:
+            self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_fetch_reuses_the_connection_after_responses_it_doesnt_use():
+    server = _Server(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        with httpx.Client() as client:
+            poller = Poller(client)
+            poller.restore({f"{base}/same.png": {"etag": '"1"'}})
+            for _ in range(3):
+                assert poller.fetch(f"{base}/same.png") is None
+            for path in ("/error.png", "/page.png"):
+                with pytest.raises(FetchError):
+                    poller.fetch(base + path)
+            assert poller.fetch(f"{base}/hop.png") is not None
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert server.connections == 1

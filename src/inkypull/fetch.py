@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import threading
@@ -14,6 +15,9 @@ from PIL import Image
 
 # The largest response body we'll read; the Pi Zero 2 W has 512 MB of RAM
 MAX_BYTES = 32 * 1024 * 1024
+# A body we don't need (a redirect's, an error page) is read up to this size so the
+# connection can be reused, and dropped with the connection when larger
+DRAIN_BYTES = 64 * 1024
 
 
 class FetchError(Exception):
@@ -39,12 +43,14 @@ class Poller:
 
     `fetch` returns None when the image is unchanged: either the server answered 304, or
     it sent the same bytes again (for servers that don't send validators). `retry_after`
-    is the Retry-After in seconds (None without one) of the most recent fetch to finish,
-    whatever its outcome — the server saying when it's worth checking again. With fetches
-    on two threads, the one that finished last sets it.
+    is the Retry-After in seconds (None without one) of the last fetch made by the thread
+    reading it, whatever its outcome — the server saying when it's worth checking again.
 
     Safe to call from several threads: the validators are guarded by a lock, which is
     never held during a request, and `export` returns a snapshot.
+
+    Bodies are read uncompressed (`Accept-Encoding: identity`) and at most `max_bytes`
+    long, and redirects are followed without reading the redirect's body.
     """
 
     def __init__(
@@ -61,12 +67,19 @@ class Poller:
         self._max_bytes = max_bytes
         self._lock = threading.Lock()
         self._validators: dict[str, Validators] = {}
-        self.retry_after: float | None = None
+        self._local = threading.local()
+
+    @property
+    def retry_after(self) -> float | None:
+        return getattr(self._local, "retry_after", None)
 
     def fetch(self, url: str, *, force: bool = False, wait: float | None = None) -> Fetched | None:
         """`wait` (seconds) asks the server to long-poll: a conditional request gets `?wait=`,
         and a server that supports it holds the request until the image changes."""
-        headers = dict(self._headers)
+        headers = httpx.Headers(self._headers)
+        if "accept-encoding" not in headers:
+            # A compressed body is decoded a whole chunk at a time, before the size cap
+            headers["Accept-Encoding"] = "identity"
         target = httpx.URL(url)
         with self._lock:
             known = self._validators.get(url)
@@ -85,16 +98,16 @@ class Poller:
 
         retry_after = None
         try:
-            with self._client.stream(
-                "GET", target, headers=headers, timeout=self._timeout, follow_redirects=True
-            ) as response:
+            response = self._open(url, target, headers)
+            try:
                 retry_after = parse_retry_after(response.headers.get("retry-after"))
                 body = self._read(url, response, known)
+            finally:
+                response.close()
         except httpx.HTTPError as e:
             raise FetchError(f"couldn't reach {url}: {e}") from e
         finally:
-            with self._lock:
-                self.retry_after = retry_after
+            self._local.retry_after = retry_after
         if body is None:
             return None
 
@@ -119,29 +132,48 @@ class Poller:
             self._validators[url] = validators
         return Fetched(url=url, image=image, digest=digest)
 
+    def _open(self, url: str, target: httpx.URL, headers: httpx.Headers) -> httpx.Response:
+        """Send the GET, following redirects here so that no redirect's body is read in full
+        (httpx reads each one when it follows them itself)."""
+        request = self._client.build_request("GET", target, headers=headers, timeout=self._timeout)
+        response = self._client.send(request, stream=True, follow_redirects=False)
+        hops = 0
+        while response.next_request is not None:
+            _drain(response)
+            response.close()
+            hops += 1
+            if hops > self._client.max_redirects:
+                raise FetchError(f"{url} redirected more than {self._client.max_redirects} times")
+            response = self._client.send(response.next_request, stream=True, follow_redirects=False)
+        return response
+
     def _read(
         self, url: str, response: httpx.Response, known: Validators | None
     ) -> bytearray | None:
         """The body of an image response, or None for a 304. At most `max_bytes` of it."""
         if response.status_code == 304:
+            _drain(response)
             if known is None:
                 raise FetchError(f"{url} answered 304 to an unconditional request")
             return None
         if response.status_code >= 400:
+            _drain(response)
             raise FetchError(f"{url} returned HTTP {response.status_code}")
 
         content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
         if not content_type.startswith("image/"):
+            _drain(response)
             raise FetchError(f"{url} returned {content_type or 'no content type'}, not an image")
+        encoding = response.headers.get("content-encoding", "").strip().lower()
+        if encoding not in ("", "identity"):
+            _drain(response)
+            raise FetchError(
+                f"{url} sent a {encoding}-compressed image; only plain bodies are read"
+            )
 
         too_big = f"{url} sent an image larger than {self._max_bytes} bytes"
-        length = response.headers.get("content-length", "").strip()
-        # A very long number is too big, and more than int() will parse
-        if (
-            length.isascii()
-            and length.isdigit()
-            and (len(length) > 18 or int(length) > self._max_bytes)
-        ):
+        length = _content_length(response)
+        if length is not None and length > self._max_bytes:
             raise FetchError(too_big)
         body = bytearray()
         for chunk in response.iter_bytes():
@@ -168,6 +200,24 @@ class Poller:
         }
         with self._lock:
             self._validators = validators
+
+
+def _content_length(response: httpx.Response) -> int | None:
+    """The Content-Length, or None if absent or not a number. One too long for int() to
+    parse counts as huge."""
+    value = response.headers.get("content-length", "").strip()
+    if not (value.isascii() and value.isdigit()):
+        return None
+    return int(value) if len(value) <= 18 else 10**18
+
+
+def _drain(response: httpx.Response) -> None:
+    """Read a body we don't need if it's small, so the connection can be reused."""
+    length = _content_length(response)
+    if response.status_code == 304 or (length is not None and length <= DRAIN_BYTES):
+        with contextlib.suppress(httpx.HTTPError):  # the response we have still stands
+            for _ in response.iter_raw():
+                pass
 
 
 def parse_retry_after(value: str | None, now: datetime | None = None) -> float | None:
