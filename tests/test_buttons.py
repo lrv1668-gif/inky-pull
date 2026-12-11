@@ -4,6 +4,7 @@ import threading
 import time
 import types
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import Enum
 
 import pytest
@@ -118,18 +119,12 @@ def test_release_without_press_is_ignored(presses):
     assert seen.empty()
 
 
-def test_edges_under_30ms_apart_are_debounced(presses):
-    # Isolated so it's easy to adjust if debouncing moves to gpiod's `debounce_period`.
-    request, seen = presses
-    _send(
-        request,
-        Event(5, FALLING, 1000 * MS),
-        Event(5, RISING, 1010 * MS),  # bounce: 10 ms after the press, dropped
-        Event(5, FALLING, 1020 * MS),  # bounce, dropped
-        Event(5, RISING, 1100 * MS),  # the real release
-    )
-    assert seen.get(timeout=2) == ("A", False)
-    assert seen.empty()
+def test_debounce_is_delegated_to_gpiod_line_settings(gpio):
+    given = []
+    gpiod = sys.modules["gpiod"]
+    gpiod.LineSettings = lambda **kw: given.append(kw) or kw
+    GpioButtons({"A": 5}).close()
+    assert [kw["debounce_period"] for kw in given] == [timedelta(milliseconds=30)]
 
 
 def test_handler_exception_does_not_kill_the_thread(gpio):
