@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import logging
 import signal
 import sys
@@ -14,7 +15,7 @@ from PIL import Image
 from . import __version__
 from .config import Config, ConfigError, find_config_path, load
 from .display import DisplayError, open_display
-from .frame import Frame
+from .frame import Frame, default_state_dir
 from .image import prepare
 
 log = logging.getLogger("inkypull")
@@ -165,7 +166,22 @@ def cmd_show(args) -> int:
             portrait_rotate=config.portrait_rotate,
         )
     display.show(image)
+    if args.display == "inky":
+        _mark_panel_overwritten(config)
     return 0
+
+
+def _mark_panel_overwritten(config: Config) -> None:
+    """Tell the service's state file the panel no longer shows its URL image."""
+    path = Path(config.state_dir or default_state_dir()) / "state.json"
+    try:
+        data = json.loads(path.read_text())
+        data["on_panel"] = "screen:show"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2))
+        tmp.replace(path)
+    except (OSError, ValueError, TypeError) as e:
+        log.debug("left state file %s alone: %s", path, e)
 
 
 def cmd_test_buttons(args) -> int:
@@ -225,20 +241,24 @@ def cmd_doctor(args) -> int:
         check(True, "gpiod + gpiodevice importable (buttons)")
     except ImportError:
         check(False, "gpiod + gpiodevice importable (buttons)", "they come with inky>=2.0")
-    try:
-        from .display import InkyDisplay
-
-        d = InkyDisplay()
-        check(True, f"display detected: {d.resolution[0]}x{d.resolution[1]}")
-    except Exception as e:
-        check(False, "display detected", str(e))
     path = args.config or find_config_path()
+    config, config_error = None, ""
     if path:
         try:
             config = load(path)
-            check(True, f"config {path}: {config.url}, {len(config.buttons)} button(s)")
-        except ConfigError as e:
-            check(False, f"config {path}", str(e))
+        except Exception as e:  # report any failure, not just ConfigError
+            config_error = str(e)
+    try:
+        from .display import InkyDisplay
+
+        d = InkyDisplay(driver=config.driver) if config else InkyDisplay()
+        check(True, f"display detected: {d.resolution[0]}x{d.resolution[1]}")
+    except Exception as e:
+        check(False, "display detected", str(e))
+    if config:
+        check(True, f"config {path}: {config.url}, {len(config.buttons)} button(s)")
+    elif path:
+        check(False, f"config {path}", config_error)
     else:
         print("- no config file found (looked in $INKYPULL_CONFIG, /etc/inkypull, ~/.config)")
     return 0 if ok else 1

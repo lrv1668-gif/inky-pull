@@ -18,15 +18,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
+      # Full version pin: setup-uv stopped publishing major-only tags (v8+).
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.11"
+          # Explicit: the default "auto" turns the cache off on some events
+          # (cache-poisoning protection). These events are all safe to cache.
+          enable-cache: true
       - name: Install
-        run: uv venv && uv pip install -e ".[dev]"
+        run: uv sync --locked --group dev
       - name: Ruff
         run: |
-          .venv/bin/ruff check .
-          .venv/bin/ruff format --check .
+          uv run --no-sync ruff check .
+          uv run --no-sync ruff format --check .
 
   test:
     # Bookworm ships 3.11 and Trixie 3.13; arm64 matches the Raspberry Pi.
@@ -35,18 +39,35 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12", "3.13"]
+        python: ["3.11", "3.12", "3.13", "3.14"]
         os: [ubuntu-latest]
         include:
           - python: "3.11"
             os: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: ${{ matrix.python }}
+          enable-cache: true
       - name: Install
-        run: uv venv && uv pip install -e ".[dev]"
+        run: uv sync --locked --group dev
+      - name: Test
+        run: uv run --no-sync pytest -v
+
+  # Guards the floors in pyproject.toml (httpx, pillow, ...) against drift.
+  test-floors:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.11"
+          enable-cache: true
+      - name: Install lowest direct dependencies
+        run: |
+          uv venv
+          uv pip install --resolution lowest-direct -e . --group dev
       - name: Test
         run: .venv/bin/pytest -v
 
@@ -54,9 +75,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.11"
+          enable-cache: true
       - name: Build sdist and wheel
         run: uv build
       - name: Smoke-test the wheel

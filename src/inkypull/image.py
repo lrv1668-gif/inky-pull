@@ -60,18 +60,23 @@ def prepare(
     image = ImageOps.exif_transpose(image)
     image = _rotate(image, size, rotate, portrait_rotate)
     rgb = image.convert("RGB")
-    inky = _ink_map(rgb) is not None
-    resample = Image.Resampling.NEAREST if inky else Image.Resampling.LANCZOS
+    mapping = _ink_map(rgb)
+    resample = Image.Resampling.LANCZOS if mapping is None else Image.Resampling.NEAREST
     fitted = _fit(rgb, size, fit, ImageColor.getrgb(background), resample)
-    return to_ink_palette(fitted) or fitted
+    if fitted is not rgb:
+        # Resizing or padding can change the colour set (e.g. a non-ink background).
+        mapping = _ink_map(fitted)
+    return fitted if mapping is None else _to_palette(fitted, mapping)
 
 
 def to_ink_palette(image: Image.Image) -> Image.Image | None:
     """Map an image that only uses ink colours to inky's pure palette, else None."""
     rgb = image.convert("RGB")
     mapping = _ink_map(rgb)
-    if mapping is None:
-        return None
+    return None if mapping is None else _to_palette(rgb, mapping)
+
+
+def _to_palette(rgb: Image.Image, mapping: dict[tuple[int, int, int], int]) -> Image.Image:
     # Build a palette of the colours actually used, so each maps to exactly one index.
     used = list(mapping)
     lookup = Image.new("P", (1, 1))

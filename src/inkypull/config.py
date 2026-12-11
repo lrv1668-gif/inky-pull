@@ -10,6 +10,10 @@ from datetime import time
 from pathlib import Path
 from typing import Any
 
+from PIL import ImageColor
+
+from .display import DRIVERS
+
 BUTTON_NAMES = ("A", "B", "C", "D")
 
 # BCM GPIO numbers for the Inky Impression 13.3". The smaller Impressions use 16 for C.
@@ -17,6 +21,7 @@ DEFAULT_PINS = {"A": 5, "B": 6, "C": 25, "D": 24}
 
 FITS = ("contain", "cover", "stretch")
 ROTATIONS = (0, 90, 180, 270)
+HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 
 SEARCH_PATHS = (
     Path("/etc/inkypull/config.toml"),
@@ -136,7 +141,7 @@ def parse(data: dict[str, Any]) -> Config:
     if "fit" in data:
         kwargs["fit"] = _choice(data.pop("fit"), FITS, "fit")
     if "background" in data:
-        kwargs["background"] = str(data.pop("background"))
+        kwargs["background"] = _color(data.pop("background"), "background")
     if "rotate" in data:
         rotate = data.pop("rotate")
         if rotate != "auto":
@@ -147,16 +152,22 @@ def parse(data: dict[str, Any]) -> Config:
             data.pop("portrait_rotate"), (90, 270), "portrait_rotate"
         )
     if "driver" in data:
-        kwargs["driver"] = str(data.pop("driver"))
+        driver = data.pop("driver")
+        if driver != "auto":
+            driver = _choice(driver, tuple(DRIVERS), "driver")
+        kwargs["driver"] = driver
     if "quiet_hours" in data:
         kwargs["quiet_hours"] = parse_quiet_hours(data.pop("quiet_hours"))
     if "error_after" in data:
         n = data.pop("error_after")
-        if not isinstance(n, int) or n < 1:
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
             raise ConfigError("`error_after` must be a whole number of at least 1")
         kwargs["error_after"] = n
     if "state_dir" in data:
-        kwargs["state_dir"] = Path(data.pop("state_dir")).expanduser()
+        state_dir = data.pop("state_dir")
+        if not isinstance(state_dir, str) or not state_dir:
+            raise ConfigError("`state_dir` must be a directory path")
+        kwargs["state_dir"] = Path(state_dir).expanduser()
 
     buttons_table = data.pop("buttons", {})
     if not isinstance(buttons_table, dict):
@@ -172,12 +183,15 @@ def _parse_buttons(table: dict[str, Any]) -> tuple[float, dict[str, Button]]:
     table = dict(table)
     long_press = parse_duration(table.pop("long_press", 1.0), "buttons.long_press")
     pins = dict(DEFAULT_PINS)
-    for name, pin in table.pop("pins", {}).items():
+    pin_table = table.pop("pins", {})
+    if not isinstance(pin_table, dict):
+        raise ConfigError("`buttons.pins` must be a table, e.g. { A = 5 }")
+    for name, pin in pin_table.items():
         if name not in BUTTON_NAMES:
             raise ConfigError(
                 f"buttons.pins: unknown button {name!r} (use {', '.join(BUTTON_NAMES)})"
             )
-        if not isinstance(pin, int) or pin < 0:
+        if isinstance(pin, bool) or not isinstance(pin, int) or pin < 0:
             raise ConfigError(f"buttons.pins.{name} must be a BCM GPIO number")
         pins[name] = pin
 
@@ -208,7 +222,7 @@ def _parse_action(spec: Any, where: str) -> Action:
         raise ConfigError(f'{where}: expected {{ action = "..." }}')
     spec = dict(spec)
     kind = spec.pop("action")
-    if kind not in ACTIONS:
+    if not isinstance(kind, str) or kind not in ACTIONS:
         raise ConfigError(f"{where}: unknown action {kind!r} (use {', '.join(ACTIONS)})")
     allowed, required = ACTIONS[kind]
     if unknown := set(spec) - allowed:
@@ -221,7 +235,10 @@ def _parse_action(spec: Any, where: str) -> Action:
         _check_url(spec["url"], f"{where}.url")
         fields["url"] = spec["url"]
     if "method" in spec:
-        fields["method"] = str(spec["method"]).upper()
+        method = spec["method"]
+        if not isinstance(method, str) or method.upper() not in HTTP_METHODS:
+            raise ConfigError(f"{where}.method must be one of {', '.join(HTTP_METHODS)}")
+        fields["method"] = method.upper()
     if "json" in spec:
         fields["json"] = spec["json"]
     if "headers" in spec:
@@ -243,7 +260,7 @@ def _parse_action(spec: Any, where: str) -> Action:
             _check_url(u, f"{where}.urls[{i}]")
         fields["urls"] = tuple(urls)
     if "then" in spec:
-        if spec["then"] != "refresh":
+        if not isinstance(spec["then"], str) or spec["then"] != "refresh":
             raise ConfigError(f'{where}.then: only "refresh" is supported')
         fields["then"] = "refresh"
     return Action(**fields)
@@ -271,7 +288,9 @@ def parse_duration(value: Any, where: str) -> float:
 def parse_quiet_hours(value: Any) -> tuple[time, time]:
     """ "23:00-06:30" → (23:00, 06:30). The range may wrap past midnight."""
     try:
-        start, end = (time.fromisoformat(part.strip()) for part in str(value).split("-"))
+        if not isinstance(value, str):
+            raise ValueError
+        start, end = (time.fromisoformat(part.strip()) for part in value.split("-"))
     except ValueError:
         raise ConfigError('`quiet_hours` must look like "23:00-06:30"') from None
     if start == end:
@@ -289,7 +308,8 @@ def in_quiet_hours(quiet: tuple[time, time] | None, now: time) -> bool:
 
 
 def _choice(value: Any, options: tuple, where: str) -> Any:
-    if value not in options:
+    # Exact type match: rejects True, 90.0 and the like, which `in` would let through.
+    if type(value) not in (int, str) or value not in options:
         raise ConfigError(f"`{where}` must be one of {', '.join(map(str, options))}")
     return value
 
@@ -302,4 +322,16 @@ def _check_url(value: Any, where: str) -> None:
 def _str_dict(value: Any, where: str) -> dict[str, str]:
     if not isinstance(value, dict):
         raise ConfigError(f"`{where}` must be a table of strings")
+    if any(isinstance(v, dict | list) for v in value.values()):
+        raise ConfigError(f"`{where}` must be a table of strings")
     return {str(k): str(v) for k, v in value.items()}
+
+
+def _color(value: Any, where: str) -> str:
+    if not isinstance(value, str):
+        raise ConfigError(f'`{where}` must be a color name or hex code, e.g. "white" or "#fff"')
+    try:
+        ImageColor.getrgb(value)
+    except ValueError:
+        raise ConfigError(f"`{where}` is not a color PIL understands: {value!r}") from None
+    return value

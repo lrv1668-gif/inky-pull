@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
@@ -11,6 +11,11 @@ license = "MIT"
 requires-python = ">=3.11"
 classifiers = [
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Operating System :: POSIX :: Linux",
     "Topic :: System :: Hardware",
 ]
@@ -19,10 +24,17 @@ dependencies = [
     "pillow>=10.1",
 ]
 
+[project.urls]
+Homepage = "https://github.com/lrv1668-gif/inky-pull"
+Source = "https://github.com/lrv1668-gif/inky-pull"
+Issues = "https://github.com/lrv1668-gif/inky-pull/issues"
+
 [project.optional-dependencies]
 # Usually already installed on the Pi by Pimoroni's installer; listed so a
 # fresh venv can pull it in with `pip install inkypull[pi]`.
 pi = ["inky>=2.0"]
+
+[dependency-groups]
 dev = [
     "pytest>=8",
     "respx>=0.21",
