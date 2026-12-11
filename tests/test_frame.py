@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 
 import httpx
 import pytest
@@ -262,3 +264,55 @@ def test_refresh_during_a_long_poll_fetches_right_away(display, client):
     # Both presses fetched at once (back-to-back redraws may be coalesced into one)
     assert route.call_count == 3
     assert len(display.shown) >= 2
+
+
+def _wait_for(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def _broken_prepare(*args, **kwargs):
+    raise ValueError("decoder exploded")
+
+
+@respx.mock
+def test_run_survives_an_unexpected_error(display, client, monkeypatch):
+    route = respx.get(URL).mock(return_value=_png(etag='"1"'))
+    monkeypatch.setattr("inkypull.frame.prepare", _broken_prepare)
+    with _frame(display, client, poll_interval="1m", long_poll="90s", timeout="120s") as frame:
+        thread = threading.Thread(target=frame.run)
+        thread.start()
+        try:
+            assert _wait_for(lambda: frame.last_error is not None)
+            time.sleep(0.3)
+            assert thread.is_alive()
+            assert route.call_count == 1  # sleeps the interval rather than spinning
+        finally:
+            frame.stop()
+            thread.join(5)
+        assert not thread.is_alive()
+        assert frame.last_error == "decoder exploded"
+        assert frame._failures == 1
+        assert not frame._long_polling
+        assert frame.next_delay(0.1, changed=False) == 60
+
+
+@respx.mock
+def test_image_that_keeps_failing_to_prepare_reaches_the_error_screen(display, client, monkeypatch):
+    new = _png(gradient((100, 100)), etag='"2"')
+    route = respx.get(URL).mock(side_effect=[_png(etag='"1"'), new, new, new])
+    with _frame(display, client, error_after=3) as frame:
+        frame.poll_once()
+        _settle(frame)
+        monkeypatch.setattr("inkypull.frame.prepare", _broken_prepare)
+        for _ in range(3):
+            frame._poll(force=False)  # what each turn of run() does
+        _settle(frame)
+        assert frame._failures == 3
+        assert frame._on_panel == "screen:error"
+    # Not a conditional request that a 304 would answer, clearing the error unseen
+    assert route.calls[2].request.headers.get("if-none-match") is None
