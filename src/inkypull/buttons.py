@@ -13,7 +13,7 @@ log = logging.getLogger(__name__)
 # (button name, long press?)
 OnPress = Callable[[str, bool], None]
 
-DEBOUNCE_NS = 30_000_000
+DEBOUNCE = timedelta(milliseconds=30)
 
 
 class Buttons(Protocol):
@@ -52,7 +52,10 @@ class GpioButtons:
         chip = gpiodevice.find_chip_by_platform()
         self._names = {chip.line_offset_from_id(pin): name for name, pin in pins.items()}
         settings = gpiod.LineSettings(
-            direction=Direction.INPUT, bias=Bias.PULL_UP, edge_detection=Edge.BOTH
+            direction=Direction.INPUT,
+            bias=Bias.PULL_UP,
+            edge_detection=Edge.BOTH,
+            debounce_period=DEBOUNCE,  # filtered by the kernel
         )
         self._request = chip.request_lines(
             consumer="inkypull", config={tuple(self._names): settings}
@@ -75,15 +78,11 @@ class GpioButtons:
     def _run(self, on_press: OnPress) -> None:
         falling = self._gpiod.EdgeEvent.Type.FALLING_EDGE
         pressed_at: dict[int, int] = {}
-        last_edge: dict[int, int] = {}
         while not self._stop.is_set():
             if not self._request.wait_edge_events(timedelta(seconds=0.5)):
                 continue
             for event in self._request.read_edge_events():
                 offset, ts = event.line_offset, event.timestamp_ns
-                if ts - last_edge.get(offset, 0) < DEBOUNCE_NS:
-                    continue
-                last_edge[offset] = ts
                 if event.event_type == falling:
                     pressed_at[offset] = ts
                 elif (start := pressed_at.pop(offset, None)) is not None:
