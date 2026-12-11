@@ -63,6 +63,7 @@ class Frame:
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._stop = threading.Event()
+        self._poll_done = threading.Event()  # the loop's current poll ended, or stop()
         self._force = False
         self._requested = False  # a button asked for a poll; runs even in quiet hours
         self._long_polling = False
@@ -111,6 +112,12 @@ class Frame:
         if wait is not None and time.monotonic() - started >= wait / 2:
             with self._lock:
                 self._server_holds = True
+        if self._stop.is_set():
+            log.debug("stopped while fetching %s; dropping it", url)
+            if fetched is not None:
+                with self._lock:  # its validators would be saved for an image never shown
+                    self._poller.forget(url)
+            return False
         if self.url != url:
             log.debug("source changed while fetching %s; dropping it", url)
             return False
@@ -157,10 +164,29 @@ class Frame:
                 requested, self._requested = self._requested, False
             delay = c.poll_interval
             if force or requested or not in_quiet_hours(c.quiet_hours, self._now().time()):
-                delay = self._poll(force)
+                delay = self._poll_in_background(force)
             if delay > 0:
                 self._wake.wait(delay)
             self._wake.clear()
+
+    def _poll_in_background(self, force: bool) -> float:
+        """Run `_poll` on a helper thread and wait for it or for `stop()`, so a held long
+        poll (or a slow server) can't hold up a shutdown. See `stop()` for what's left."""
+        done = threading.Event()
+        delay: list[float] = []
+
+        def poll() -> None:
+            try:
+                delay.append(self._poll(force))
+            finally:
+                done.set()
+
+        self._poll_done = done
+        if self._stop.is_set():  # stop() ran before it could see `done`
+            return 0.0
+        threading.Thread(target=poll, name="inkypull-poll", daemon=True).start()
+        done.wait()
+        return delay[0] if delay else self.config.poll_interval
 
     def _poll(self, force: bool) -> float:
         """The loop's poll; returns how long to sleep after it. Never raises, so a bad image
@@ -170,8 +196,11 @@ class Frame:
         try:
             changed = self.poll_once(force=force, long_poll=bool(c.long_poll))
         except Exception as e:
-            log.exception("polling %s failed", self.url)
-            self._failed(e)
+            if self._stop.is_set():
+                log.debug("poll ended by shutdown: %s", e)
+            else:
+                log.exception("polling %s failed", self.url)
+                self._failed(e)
             return c.poll_interval  # not next_delay: the Retry-After may be from a good answer
         return self.next_delay(time.monotonic() - started, changed)
 
@@ -195,13 +224,22 @@ class Frame:
         return c.poll_interval if retry is None else max(1.0, min(retry, c.poll_interval))
 
     def stop(self) -> None:
+        """Make `run` return now, even during a held long poll.
+
+        The poll's request is abandoned, not aborted: it ends when the server answers or
+        `timeout` passes, and its result (or error) is ignored. `close()` closes the client
+        if the frame made it; an injected client is left to its owner. (Closing a client
+        from another thread doesn't interrupt a blocked read anyway.)
+        """
         self._stop.set()
         self._wake.set()
+        self._poll_done.set()
 
     def wait_idle(self, timeout: float | None = None) -> bool:
         return self._worker.wait_idle(timeout)
 
     def close(self) -> None:
+        """Stop, give a running button action a few seconds, and finish any panel refresh."""
         self.stop()
         self._buttons.close()
         self._actions.close()
@@ -277,6 +315,9 @@ class Frame:
             self.last_error = None
 
     def _failed(self, error: Exception, show_errors: bool = True) -> None:
+        if self._stop.is_set():
+            log.debug("ignoring an error while stopping: %s", error)
+            return
         message = str(error) or type(error).__name__
         with self._lock:
             self._failures += 1
@@ -311,6 +352,9 @@ class Frame:
                         self.last_update = self._now()
                 self._save_state()
 
+        if self._stop.is_set():
+            log.debug("stopping; not drawing %s", key)
+            return
         with self._lock:
             self._queued = key
         self._worker.submit(image, done)
