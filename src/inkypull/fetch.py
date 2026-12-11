@@ -15,6 +15,12 @@ from PIL import Image
 
 # The largest response body we'll read; the Pi Zero 2 W has 512 MB of RAM
 MAX_BYTES = 32 * 1024 * 1024
+# The most pixels we decode: a small PNG can expand to gigabytes, and Pillow's own limit
+# (about 179M pixels) is far above what the Pi has
+MAX_PIXELS = 16_000_000
+# A JPEG larger than this (long side, short side) decodes at 1/2, 1/4 or 1/8 scale, still
+# at least this size: about twice the largest panel (1600x1200), and a 24 MP photo halves
+JPEG_DRAFT = (3000, 2000)
 # A body we don't need (a redirect's, an error page) is read up to this size so the
 # connection can be reused, and dropped with the connection when larger
 DRAIN_BYTES = 64 * 1024
@@ -50,7 +56,8 @@ class Poller:
     never held during a request, and `export` returns a snapshot.
 
     Bodies are read uncompressed (`Accept-Encoding: identity`) and at most `max_bytes`
-    long, and redirects are followed without reading the redirect's body.
+    long, and redirects are followed without reading the redirect's body. An image over
+    `max_pixels` is refused before it's decoded.
     """
 
     def __init__(
@@ -60,11 +67,13 @@ class Poller:
         timeout: float = 30.0,
         *,
         max_bytes: int = MAX_BYTES,
+        max_pixels: int = MAX_PIXELS,
     ):
         self._client = client
         self._headers = dict(headers or {})
         self._timeout = timeout
         self._max_bytes = max_bytes
+        self._max_pixels = max_pixels
         self._lock = threading.Lock()
         self._validators: dict[str, Validators] = {}
         self._local = threading.local()
@@ -123,14 +132,31 @@ class Poller:
             return None
 
         try:
-            image = Image.open(io.BytesIO(body))
-            image.load()
+            image = self._decode(url, body)
+        except FetchError:
+            raise
         except Exception as e:  # Pillow raises more than OSError, e.g. DecompressionBombError
             raise FetchError(f"{url} returned an image Pillow can't read: {e}") from e
 
         with self._lock:
             self._validators[url] = validators
         return Fetched(url=url, image=image, digest=digest)
+
+    def _decode(self, url: str, body: bytearray) -> Image.Image:
+        """Decode `body`, refusing one over `max_pixels` before its pixels are read (open
+        reads only the header). A large JPEG is decoded at reduced scale instead."""
+        image = Image.open(io.BytesIO(body))
+        if image.format == "JPEG":
+            long, short = JPEG_DRAFT
+            image.draft("RGB", (long, short) if image.width >= image.height else (short, long))
+        width, height = image.size
+        if width * height > self._max_pixels:
+            raise FetchError(
+                f"{url} returned a {width}x{height} image; the most we decode is "
+                f"{self._max_pixels} pixels"
+            )
+        image.load()
+        return image
 
     def _open(self, url: str, target: httpx.URL, headers: httpx.Headers) -> httpx.Response:
         """Send the GET, following redirects here so that no redirect's body is read in full
