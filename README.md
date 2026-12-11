@@ -132,9 +132,9 @@ with Frame(config, InkyDisplay(driver=config.driver, saturation=config.saturatio
 ## Development
 
 ```bash
-uv venv --python 3.11 && uv pip install -e '.[dev]'
-.venv/bin/pytest
-.venv/bin/ruff check . && .venv/bin/ruff format --check .
+uv sync                       # creates .venv from uv.lock, dev tools included
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
 ```
 
 No hardware needed: tests use `MemoryDisplay` and mocked HTTP. Try it end to end with `--display file:out.png`.
