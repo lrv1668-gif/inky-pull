@@ -11,15 +11,16 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
 import httpx
-from PIL import Image
+from PIL import Image, JpegImagePlugin
 
 # The largest response body we'll read; the Pi Zero 2 W has 512 MB of RAM
 MAX_BYTES = 32 * 1024 * 1024
 # The most pixels we decode: a small PNG can expand to gigabytes, and Pillow's own limit
 # (about 179M pixels) is far above what the Pi has
 MAX_PIXELS = 16_000_000
-# A JPEG larger than this (long side, short side) decodes at 1/2, 1/4 or 1/8 scale, still
-# at least this size: about twice the largest panel (1600x1200), and a 24 MP photo halves
+# A JPEG at least twice this (long side, short side) decodes at 1/2, 1/4 or 1/8 scale,
+# still at least this size: about twice the largest panel (1600x1200). One over
+# MAX_PIXELS is scaled down as far as it takes to fit, even below this.
 JPEG_DRAFT = (3000, 2000)
 # A body we don't need (a redirect's, an error page) is read up to this size so the
 # connection can be reused, and dropped with the connection when larger
@@ -146,9 +147,8 @@ class Poller:
         """Decode `body`, refusing one over `max_pixels` before its pixels are read (open
         reads only the header). A large JPEG is decoded at reduced scale instead."""
         image = Image.open(io.BytesIO(body))
-        if image.format == "JPEG":
-            long, short = JPEG_DRAFT
-            image.draft("RGB", (long, short) if image.width >= image.height else (short, long))
+        if isinstance(image, JpegImagePlugin.JpegImageFile):  # MPO too
+            image.draft("RGB", self._draft_size(*image.size))
         width, height = image.size
         if width * height > self._max_pixels:
             raise FetchError(
@@ -157,6 +157,19 @@ class Poller:
             )
         image.load()
         return image
+
+    def _draft_size(self, width: int, height: int) -> tuple[int, int]:
+        """What to ask JPEG draft for: no smaller than JPEG_DRAFT (in the image's orientation),
+        but small enough that the scale draft picks fits `max_pixels` when one of 1/2, 1/4,
+        1/8 can. Draft only scales down when the image is at least twice the request."""
+        long, short = JPEG_DRAFT
+        target = (long, short) if width >= height else (short, long)
+        fits = (s for s in (1, 2, 4, 8) if -(-width // s) * -(-height // s) <= self._max_pixels)
+        scale = next(fits, 8)
+        return (
+            max(1, min(target[0], width // scale)),
+            max(1, min(target[1], height // scale)),
+        )
 
     def _open(self, url: str, target: httpx.URL, headers: httpx.Headers) -> httpx.Response:
         """Send the GET, following redirects here so that no redirect's body is read in full

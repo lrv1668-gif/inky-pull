@@ -419,9 +419,9 @@ def test_fetch_reuses_the_connection_after_responses_it_doesnt_use():
     assert server.connections == 1
 
 
-def _jpeg(size):
+def _jpeg(size, format="JPEG", **params):
     buf = io.BytesIO()
-    Image.new("RGB", size, (128, 128, 128)).save(buf, "JPEG")
+    Image.new("RGB", size, (128, 128, 128)).save(buf, format, **params)
     return httpx.Response(200, content=buf.getvalue(), headers={"content-type": "image/jpeg"})
 
 
@@ -446,7 +446,14 @@ def test_fetch_accepts_an_image_at_the_pixel_limit(client):
     assert Poller(client, max_pixels=320 * 240).fetch(URL).image.size == (320, 240)
 
 
-@pytest.mark.parametrize(("size", "drafted"), [((640, 400), (320, 200)), ((400, 640), (200, 320))])
+@pytest.mark.parametrize(
+    ("size", "drafted"),
+    [
+        ((640, 400), (320, 200)),
+        ((400, 640), (200, 320)),
+        ((400, 300), (200, 150)),  # under twice the target, but over the pixel limit
+    ],
+)
 @respx.mock
 def test_fetch_decodes_a_large_jpeg_at_reduced_scale(client, monkeypatch, size, drafted):
     monkeypatch.setattr(fetch_module, "JPEG_DRAFT", (300, 200))
@@ -455,6 +462,20 @@ def test_fetch_decodes_a_large_jpeg_at_reduced_scale(client, monkeypatch, size, 
 
 
 @respx.mock
-def test_fetch_decodes_a_24_megapixel_photo_at_half_size(client):
-    respx.get(URL).mock(return_value=_jpeg((6000, 4000)))
-    assert Poller(client).fetch(URL).image.size == (3000, 2000)
+def test_fetch_drafts_an_mpo_like_a_jpeg(client, monkeypatch):
+    # Phones and cameras often embed a preview image, which makes the file an MPO
+    monkeypatch.setattr(fetch_module, "JPEG_DRAFT", (300, 200))
+    mpo = _jpeg((640, 400), "MPO", save_all=True, append_images=[Image.new("RGB", (64, 40))])
+    respx.get(URL).mock(return_value=mpo)
+    fetched = Poller(client, max_pixels=100_000).fetch(URL)
+    assert (fetched.image.format, fetched.image.size) == ("MPO", (320, 200))
+
+
+@pytest.mark.parametrize(
+    ("size", "drafted"),
+    [((6000, 4000), (3000, 2000)), ((5472, 3648), (2736, 1824))],  # 24 and 20 MP photos
+)
+@respx.mock
+def test_fetch_decodes_a_camera_photo_at_half_size(client, size, drafted):
+    respx.get(URL).mock(return_value=_jpeg(size))
+    assert Poller(client).fetch(URL).image.size == drafted
