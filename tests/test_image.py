@@ -69,3 +69,13 @@ def test_prepare_explicit_rotation():
 def test_preview_renders_both_paths_as_rgb():
     assert preview(prepare(ink_stripes(), PANEL)).mode == "RGB"
     assert preview(prepare(gradient(), PANEL)).size == PANEL
+
+
+def test_prepare_pad_background_must_be_an_ink_to_keep_the_ink_path():
+    narrow = ink_stripes((300, 600))
+    assert _inky_skips_dither(prepare(narrow, PANEL, background="white"))
+    assert prepare(narrow, PANEL, background="#808080").mode == "RGB"
+
+
+def test_prepare_ink_image_with_no_padding_ignores_off_ink_background():
+    assert _inky_skips_dither(prepare(ink_stripes((800, 600)), PANEL, background="#808080"))

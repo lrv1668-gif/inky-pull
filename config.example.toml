@@ -1,5 +1,5 @@
 # inkypull configuration. Copy to /etc/inkypull/config.toml (or ~/.config/inkypull/config.toml).
-# Durations are seconds, or strings like "90s", "5m", "1h".
+# Durations are seconds, or strings like "500ms", "90s", "5m", "1h".
 
 # The image to show. Must return an image/* response (PNG, JPEG, …).
 url = "http://example.com/frame.png"
