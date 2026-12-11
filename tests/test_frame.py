@@ -120,7 +120,7 @@ def test_refresh_button_forces_redraw(display, client):
         frame.poll_once()
         _settle(frame)
         frame.press("A")
-        frame._actions.close()  # let the queued action run
+        assert frame._actions.wait_idle(5)  # let the queued action run
         assert frame._force
         frame.poll_once(force=True)
         _settle(frame)
@@ -136,7 +136,7 @@ def test_cycle_button_switches_url_and_persists(display, client, tmp_path):
         frame.poll_once()
         _settle(frame)
         frame.press("C")
-        frame._actions.close()
+        assert frame._actions.wait_idle(5)
         assert frame.url == OTHER
         frame.poll_once()
         _settle(frame)
@@ -160,7 +160,7 @@ def test_http_button_posts_then_refreshes(display, client):
         frame.poll_once()
         _settle(frame)
         frame.press("B")
-        frame._actions.close()
+        assert frame._actions.wait_idle(5)
         # Wakes the loop, but doesn't force: the server may not have re-rendered yet.
         assert frame._wake.is_set() and not frame._force
         frame.poll_once()
@@ -178,14 +178,14 @@ def test_long_press_falls_back_to_press_and_command_runs(display, client, tmp_pa
     }
     with _frame(display, client, **settings) as frame:
         frame.press("D", long=True)
-        frame._actions.close()
+        assert frame._actions.wait_idle(5)
     assert marker.exists()
 
 
 def test_status_button_draws_status_screen(display, client):
     with _frame(display, client, buttons={"D": {"press": "status"}}) as frame:
         frame.press("D")
-        frame._actions.close()
+        assert frame._actions.wait_idle(5)
         _settle(frame)
     assert len(display.shown) == 1
     assert display.shown[0].mode == "P"
@@ -405,3 +405,91 @@ def test_stop_returns_run_during_a_held_long_poll(display, client):
         assert frame._failures == 0
         assert frame.last_error is None
     assert len(display.shown) == 1  # no error screen
+
+
+class _SlowDisplay(MemoryDisplay):
+    """A panel whose refresh lasts until `gate` is set."""
+
+    def __init__(self, resolution):
+        super().__init__(resolution)
+        self.gate = threading.Event()
+
+    def show(self, image):
+        self.gate.wait(10)
+        super().show(image)
+
+
+@respx.mock
+def test_image_dropped_by_stop_is_fetched_again_after_restart(client, tmp_path):
+    release = threading.Event()
+    second = _png(gradient((100, 100)), etag='"2"')
+    calls = []
+
+    def answer(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return _png(etag='"1"')
+        release.wait(10)  # held until after stop()
+        return second
+
+    route = respx.get(URL).mock(side_effect=answer)
+    display = _SlowDisplay((160, 120))
+    with _frame(display, client, tmp_path) as frame:
+        assert frame.poll_once()  # image 1 starts its (slow) refresh
+        poll = threading.Thread(target=frame.poll_once)
+        poll.start()
+        try:
+            assert _wait_for(lambda: len(calls) == 2)
+            frame.stop()  # SIGTERM while image 2 is on its way
+        finally:
+            release.set()
+            poll.join(5)
+            display.gate.set()  # image 1 finishes, and its callback saves the state
+    assert len(display.shown) == 1
+
+    # After a restart, image 2 is fetched again rather than taken as already shown
+    route.side_effect = lambda request: (
+        httpx.Response(304) if request.headers.get("if-none-match") == '"2"' else second
+    )
+    display = MemoryDisplay((160, 120))
+    with _frame(display, client, tmp_path) as frame:
+        assert frame.poll_once()
+        _settle(frame)
+    assert len(display.shown) == 1
+
+
+@respx.mock
+def test_close_gives_up_on_a_stuck_button_action(display, client):
+    started, release = threading.Event(), threading.Event()
+
+    def stuck(request):
+        started.set()
+        release.wait(10)
+        return httpx.Response(204)
+
+    respx.post("http://hearth.local/mode").mock(side_effect=stuck)
+    buttons = {
+        "A": {"press": {"action": "http", "url": "http://hearth.local/mode"}},
+        "B": {"press": "status"},
+    }
+    frame = _frame(display, client, buttons=buttons)
+    frame._actions.close_timeout = 0.2  # 5 s in the service
+    try:
+        frame.press("A")
+        frame.press("B")  # queued behind A, so dropped by close()
+        assert started.wait(5)
+        began = time.monotonic()
+        frame.close()
+        assert time.monotonic() - began < 2
+    finally:
+        release.set()
+    frame._actions._thread.join(5)
+    assert display.shown == []
+
+
+def test_nothing_is_drawn_after_stop(display, client):
+    with _frame(display, client) as frame:
+        frame.stop()
+        frame.show_status()  # e.g. a status button still running at shutdown
+        _settle(frame)
+    assert display.shown == []

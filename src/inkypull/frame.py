@@ -114,6 +114,9 @@ class Frame:
                 self._server_holds = True
         if self._stop.is_set():
             log.debug("stopped while fetching %s; dropping it", url)
+            if fetched is not None:
+                with self._lock:  # its validators would be saved for an image never shown
+                    self._poller.forget(url)
             return False
         if self.url != url:
             log.debug("source changed while fetching %s; dropping it", url)
@@ -236,6 +239,7 @@ class Frame:
         return self._worker.wait_idle(timeout)
 
     def close(self) -> None:
+        """Stop, give a running button action a few seconds, and finish any panel refresh."""
         self.stop()
         self._buttons.close()
         self._actions.close()
@@ -348,6 +352,9 @@ class Frame:
                         self.last_update = self._now()
                 self._save_state()
 
+        if self._stop.is_set():
+            log.debug("stopping; not drawing %s", key)
+            return
         with self._lock:
             self._queued = key
         self._worker.submit(image, done)

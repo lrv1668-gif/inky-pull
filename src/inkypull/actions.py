@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from collections import deque
 from typing import Protocol
 
 import httpx
@@ -26,16 +27,63 @@ class Target(Protocol):
 
 
 class ActionRunner:
-    def __init__(self, target: Target, client: httpx.Client):
+    """Runs actions one at a time, in order, on a daemon thread.
+
+    Daemon, so an action that hangs (a slow endpoint, a stuck command) can't keep the
+    process from exiting: `close` waits for it only `close_timeout` seconds.
+    """
+
+    def __init__(self, target: Target, client: httpx.Client, close_timeout: float = 5.0):
         self._target = target
         self._client = client
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="inkypull-action")
+        self.close_timeout = close_timeout
+        self._cond = threading.Condition()
+        self._queue: deque[tuple[Action, str]] = deque()
+        self._running: str | None = None  # what's running now, for the log
+        self._closed = False
+        self._thread = threading.Thread(target=self._loop, name="inkypull-action", daemon=True)
+        self._thread.start()
 
     def submit(self, action: Action, label: str = "") -> None:
-        self._executor.submit(self._run_logged, action, label)
+        with self._cond:
+            if self._closed:
+                log.debug("closed; ignoring %s", label or action.kind)
+                return
+            self._queue.append((action, label or "button"))
+            self._cond.notify_all()
 
-    def close(self) -> None:
-        self._executor.shutdown(wait=True, cancel_futures=True)
+    def wait_idle(self, timeout: float | None = None) -> bool:
+        """Block until nothing is queued or running. False on timeout."""
+        with self._cond:
+            return self._cond.wait_for(lambda: not self._queue and self._running is None, timeout)
+
+    def close(self, timeout: float | None = None) -> None:
+        """Drop queued actions, and wait up to `timeout` (default `close_timeout`) seconds
+        for a running one."""
+        timeout = self.close_timeout if timeout is None else timeout
+        with self._cond:
+            self._closed = True
+            if self._queue:
+                log.info("dropping %d queued action(s)", len(self._queue))
+                self._queue.clear()
+            self._cond.notify_all()
+            if not self._cond.wait_for(lambda: self._running is None, timeout):
+                log.info("%s still running; not waiting for it", self._running)
+
+    def _loop(self) -> None:
+        while True:
+            with self._cond:
+                self._cond.wait_for(lambda: self._queue or self._closed)
+                if not self._queue:
+                    return
+                action, label = self._queue.popleft()
+                self._running = f"{label}: {action.kind} action"
+            try:
+                self._run_logged(action, label)
+            finally:
+                with self._cond:
+                    self._running = None
+                    self._cond.notify_all()
 
     def _run_logged(self, action: Action, label: str) -> None:
         try:
