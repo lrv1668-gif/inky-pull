@@ -302,15 +302,17 @@ def test_run_survives_an_unexpected_error(display, client, monkeypatch):
 
 
 @respx.mock
-def test_image_that_fails_to_prepare_is_fetched_in_full_again(display, client, monkeypatch):
+def test_image_that_keeps_failing_to_prepare_reaches_the_error_screen(display, client, monkeypatch):
     new = _png(gradient((100, 100)), etag='"2"')
-    route = respx.get(URL).mock(side_effect=[_png(etag='"1"'), new, new])
-    with _frame(display, client) as frame:
+    route = respx.get(URL).mock(side_effect=[_png(etag='"1"'), new, new, new])
+    with _frame(display, client, error_after=3) as frame:
         frame.poll_once()
         _settle(frame)
         monkeypatch.setattr("inkypull.frame.prepare", _broken_prepare)
-        for _ in range(2):
-            with pytest.raises(ValueError):
-                frame.poll_once()
+        for _ in range(3):
+            frame._poll(force=False)  # what each turn of run() does
+        _settle(frame)
+        assert frame._failures == 3
+        assert frame._on_panel == "screen:error"
     # Not a conditional request that a 304 would answer, clearing the error unseen
     assert route.calls[2].request.headers.get("if-none-match") is None

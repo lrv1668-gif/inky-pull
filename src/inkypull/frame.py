@@ -114,15 +114,14 @@ class Frame:
             log.debug("source changed while fetching %s; dropping it", url)
             return False
 
-        with self._lock:
-            self._failures = 0
-            self.last_error = None
         if fetched is None:
             log.debug("unchanged: %s", url)
+            self._succeeded()
             return False
 
         key = f"url:{url}#{fetched.digest}"
         if not force and key in (self._on_panel, self._queued):
+            self._succeeded()
             return False
         c = self.config
         try:
@@ -138,6 +137,7 @@ class Frame:
             # Otherwise the next poll is a 304 that clears the error and never shows it
             self._poller.forget(url)
             raise
+        self._succeeded()  # only now: a failing image mustn't reset the count each poll
         log.info("new image from %s", url)
         self._submit(image, key, on_fail=lambda: self._poller.forget(url))
         return True
@@ -266,6 +266,11 @@ class Frame:
         if action is None:
             return
         self._actions.submit(action, f"button {name}{' (long)' if long else ''}")
+
+    def _succeeded(self) -> None:
+        with self._lock:
+            self._failures = 0
+            self.last_error = None
 
     def _failed(self, error: Exception, show_errors: bool = True) -> None:
         message = str(error) or type(error).__name__
