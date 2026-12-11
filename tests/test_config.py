@@ -75,6 +75,16 @@ def test_buttons_custom_pins():
     assert config.buttons["C"].pin == 16
 
 
+def test_pins_resolved_for_buttons_without_actions():
+    config = parse({"url": URL, "buttons": {"pins": {"C": 16}}})
+    assert config.buttons == {}
+    assert config.pins == {"A": 5, "B": 6, "C": 16, "D": 24}
+
+
+def test_pins_default_when_unconfigured():
+    assert parse({"url": URL}).pins == DEFAULT_PINS
+
+
 @pytest.mark.parametrize(
     ("buttons", "message"),
     [
