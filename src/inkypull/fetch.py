@@ -11,10 +11,17 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
 import httpx
-from PIL import Image
+from PIL import Image, JpegImagePlugin
 
 # The largest response body we'll read; the Pi Zero 2 W has 512 MB of RAM
 MAX_BYTES = 32 * 1024 * 1024
+# The most pixels we decode: a small PNG can expand to gigabytes, and Pillow's own limit
+# (about 179M pixels) is far above what the Pi has
+MAX_PIXELS = 16_000_000
+# A JPEG at least twice this (long side, short side) decodes at 1/2, 1/4 or 1/8 scale,
+# still at least this size: about twice the largest panel (1600x1200). One over
+# MAX_PIXELS is scaled down as far as it takes to fit, even below this.
+JPEG_DRAFT = (3000, 2000)
 # A body we don't need (a redirect's, an error page) is read up to this size so the
 # connection can be reused, and dropped with the connection when larger
 DRAIN_BYTES = 64 * 1024
@@ -50,7 +57,8 @@ class Poller:
     never held during a request, and `export` returns a snapshot.
 
     Bodies are read uncompressed (`Accept-Encoding: identity`) and at most `max_bytes`
-    long, and redirects are followed without reading the redirect's body.
+    long, and redirects are followed without reading the redirect's body. An image over
+    `max_pixels` is refused before it's decoded.
     """
 
     def __init__(
@@ -60,11 +68,13 @@ class Poller:
         timeout: float = 30.0,
         *,
         max_bytes: int = MAX_BYTES,
+        max_pixels: int = MAX_PIXELS,
     ):
         self._client = client
         self._headers = dict(headers or {})
         self._timeout = timeout
         self._max_bytes = max_bytes
+        self._max_pixels = max_pixels
         self._lock = threading.Lock()
         self._validators: dict[str, Validators] = {}
         self._local = threading.local()
@@ -123,14 +133,43 @@ class Poller:
             return None
 
         try:
-            image = Image.open(io.BytesIO(body))
-            image.load()
+            image = self._decode(url, body)
+        except FetchError:
+            raise
         except Exception as e:  # Pillow raises more than OSError, e.g. DecompressionBombError
             raise FetchError(f"{url} returned an image Pillow can't read: {e}") from e
 
         with self._lock:
             self._validators[url] = validators
         return Fetched(url=url, image=image, digest=digest)
+
+    def _decode(self, url: str, body: bytearray) -> Image.Image:
+        """Decode `body`, refusing one over `max_pixels` before its pixels are read (open
+        reads only the header). A large JPEG is decoded at reduced scale instead."""
+        image = Image.open(io.BytesIO(body))
+        if isinstance(image, JpegImagePlugin.JpegImageFile):  # MPO too
+            image.draft("RGB", self._draft_size(*image.size))
+        width, height = image.size
+        if width * height > self._max_pixels:
+            raise FetchError(
+                f"{url} returned a {width}x{height} image; the most we decode is "
+                f"{self._max_pixels} pixels"
+            )
+        image.load()
+        return image
+
+    def _draft_size(self, width: int, height: int) -> tuple[int, int]:
+        """What to ask JPEG draft for: no smaller than JPEG_DRAFT (in the image's orientation),
+        but small enough that the scale draft picks fits `max_pixels` when one of 1/2, 1/4,
+        1/8 can. Draft only scales down when the image is at least twice the request."""
+        long, short = JPEG_DRAFT
+        target = (long, short) if width >= height else (short, long)
+        fits = (s for s in (1, 2, 4, 8) if -(-width // s) * -(-height // s) <= self._max_pixels)
+        scale = next(fits, 8)
+        return (
+            max(1, min(target[0], width // scale)),
+            max(1, min(target[1], height // scale)),
+        )
 
     def _open(self, url: str, target: httpx.URL, headers: httpx.Headers) -> httpx.Response:
         """Send the GET, following redirects here so that no redirect's body is read in full
