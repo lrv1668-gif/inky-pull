@@ -370,3 +370,36 @@ def test_quiet_hours_cycle_button_switches_and_draws(display, client):
             _stop(frame, thread)
         _settle(frame)
     assert len(display.shown) == 2
+
+
+@respx.mock
+def test_stop_returns_run_during_a_held_long_poll(display, client):
+    release = threading.Event()
+
+    def answer(request):
+        if "wait" in request.url.params:  # the server holds the long poll
+            release.wait(10)
+            raise httpx.ReadError("connection closed", request=request)
+        return _png(etag='"1"')
+
+    respx.get(URL).mock(side_effect=answer)
+    settings = {"long_poll": "90s", "timeout": "120s", "error_after": 1}
+    with _frame(display, client, **settings) as frame:
+        frame.poll_once()
+        _settle(frame)
+        thread = _run_in_thread(frame)
+        try:
+            assert _wait_for(lambda: frame._long_polling)
+            started = time.monotonic()
+            frame.stop()
+            thread.join(5)
+            assert not thread.is_alive()
+            assert time.monotonic() - started < 2
+        finally:
+            release.set()
+        # The abandoned request fails once released: that's shutdown, not an error
+        assert _wait_for(lambda: not frame._long_polling)
+        _settle(frame)
+        assert frame._failures == 0
+        assert frame.last_error is None
+    assert len(display.shown) == 1  # no error screen

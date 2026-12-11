@@ -14,6 +14,10 @@ User=pi
 ExecStart=/home/pi/.virtualenvs/pimoroni/bin/inkypull run --config /etc/inkypull/config.toml
 Restart=on-failure
 RestartSec=30
+# Stopping waits for a panel refresh in progress (tens of seconds on Spectra 6), plus one
+# queued behind it, so that a SIGKILL never lands mid-refresh. A held long poll doesn't
+# delay it. Set explicitly, not left to the system's DefaultTimeoutStopSec.
+TimeoutStopSec=90
 Environment=PYTHONUNBUFFERED=1
 
 [Install]
