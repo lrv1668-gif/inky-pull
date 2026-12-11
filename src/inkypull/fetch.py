@@ -136,7 +136,12 @@ class Poller:
 
         too_big = f"{url} sent an image larger than {self._max_bytes} bytes"
         length = response.headers.get("content-length", "").strip()
-        if length.isascii() and length.isdigit() and int(length) > self._max_bytes:
+        # A very long number is too big, and more than int() will parse
+        if (
+            length.isascii()
+            and length.isdigit()
+            and (len(length) > 18 or int(length) > self._max_bytes)
+        ):
             raise FetchError(too_big)
         body = bytearray()
         for chunk in response.iter_bytes():

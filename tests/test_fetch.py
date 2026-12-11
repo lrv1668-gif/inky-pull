@@ -209,11 +209,12 @@ def test_fetch_wraps_any_pillow_error(client, monkeypatch):
         Poller(client).fetch(URL)
 
 
+@pytest.mark.parametrize("length", ["5000", "9" * 5000])  # too long for int() to parse
 @respx.mock
-def test_fetch_rejects_a_large_content_length_before_reading(client):
+def test_fetch_rejects_a_large_content_length_before_reading(client, length):
     respx.get(URL).mock(
         return_value=httpx.Response(
-            200, content=b"tiny", headers={"content-type": "image/png", "content-length": "5000"}
+            200, content=b"tiny", headers={"content-type": "image/png", "content-length": length}
         )
     )
     with pytest.raises(FetchError, match="larger than 1000 bytes"):
