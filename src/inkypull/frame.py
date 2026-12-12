@@ -64,6 +64,7 @@ class Frame:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._force = False
+        self._requested = False  # a button asked for a poll; runs even in quiet hours
         self._long_polling = False
         self._server_holds = False  # a long poll was held once, so ?wait= is honoured
         self._failures = 0
@@ -153,8 +154,9 @@ class Frame:
         while not self._stop.is_set():
             with self._lock:
                 force, self._force = self._force, False
+                requested, self._requested = self._requested, False
             delay = c.poll_interval
-            if force or not in_quiet_hours(c.quiet_hours, self._now().time()):
+            if force or requested or not in_quiet_hours(c.quiet_hours, self._now().time()):
                 delay = self._poll(force)
             if delay > 0:
                 self._wake.wait(delay)
@@ -225,7 +227,9 @@ class Frame:
         self._wake.set()
 
     def poll_soon(self) -> None:
-        """Check for a new image now; redraw only if it changed."""
+        """Check for a new image now, even in quiet hours; redraw only if it changed."""
+        with self._lock:
+            self._requested = True
         self._wake.set()
 
     def set_url(self, url: str) -> None:

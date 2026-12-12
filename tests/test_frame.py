@@ -1,6 +1,7 @@
 import json
 import threading
 import time
+from datetime import datetime
 
 import httpx
 import pytest
@@ -27,9 +28,9 @@ def display():
     return MemoryDisplay((160, 120))
 
 
-def _frame(display, client, tmp_path=None, **settings):
+def _frame(display, client, tmp_path=None, now=datetime.now, **settings):
     config = parse({"url": URL, **settings})
-    return Frame(config, display, client=client, state_dir=tmp_path or False)
+    return Frame(config, display, client=client, state_dir=tmp_path or False, now=now)
 
 
 def _settle(frame):
@@ -316,3 +317,58 @@ def test_image_that_keeps_failing_to_prepare_reaches_the_error_screen(display, c
         assert frame._on_panel == "screen:error"
     # Not a conditional request that a 304 would answer, clearing the error unseen
     assert route.calls[2].request.headers.get("if-none-match") is None
+
+
+def _at_night():
+    return datetime(2026, 1, 1, 3, 0)
+
+
+def _run_in_thread(frame):
+    thread = threading.Thread(target=frame.run)
+    thread.start()
+    return thread
+
+
+def _stop(frame, thread):
+    frame.stop()
+    thread.join(5)
+    assert not thread.is_alive()
+
+
+@respx.mock
+def test_quiet_hours_poll_only_when_a_button_asks(display, client):
+    route = respx.get(URL).mock(side_effect=[_png(etag='"1"'), httpx.Response(304)])
+    night = {"quiet_hours": "23:00-06:30", "poll_interval": "1m"}
+    with _frame(display, client, now=_at_night, **night) as frame:
+        frame.poll_once()
+        _settle(frame)
+        thread = _run_in_thread(frame)
+        try:
+            time.sleep(0.2)
+            assert route.call_count == 1  # no scheduled polls at night
+            frame.poll_soon()  # what then = "refresh" runs
+            assert _wait_for(lambda: route.call_count == 2)
+            time.sleep(0.2)
+            assert route.call_count == 2  # one poll per request, then quiet again
+        finally:
+            _stop(frame, thread)
+        _settle(frame)
+    assert len(display.shown) == 1  # unchanged, so not redrawn
+
+
+@respx.mock
+def test_quiet_hours_cycle_button_switches_and_draws(display, client):
+    respx.get(URL).mock(return_value=_png(etag='"1"'))
+    other = respx.get(OTHER).mock(return_value=_png(gradient((100, 100)), etag='"2"'))
+    night = {"quiet_hours": "23:00-06:30", "poll_interval": "1m"}
+    with _frame(display, client, now=_at_night, **night) as frame:
+        frame.poll_once()
+        _settle(frame)
+        thread = _run_in_thread(frame)
+        try:
+            frame.set_url(OTHER)  # what the cycle action runs
+            assert _wait_for(lambda: other.call_count == 1)
+        finally:
+            _stop(frame, thread)
+        _settle(frame)
+    assert len(display.shown) == 2
