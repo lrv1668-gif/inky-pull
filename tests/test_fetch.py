@@ -3,6 +3,7 @@ import io
 import threading
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import ClassVar
 
 import httpx
 import pytest
@@ -131,7 +132,8 @@ def test_fetch_long_poll_keeps_the_urls_own_query(client):
     poller.fetch(url, wait=90)
     poller.fetch(url, wait=90)
     params = route.calls[1].request.url.params
-    assert params["mode"] == "daily" and params["wait"] == "90"
+    assert params["mode"] == "daily"
+    assert params["wait"] == "90"
 
 
 @respx.mock
@@ -166,7 +168,7 @@ def test_parse_retry_after_seconds_and_dates():
 
 
 def test_parse_retry_after_rejects_junk():
-    for value in ("²", "１２", "-5", "1.5", "   ", "Wed, 99 Foo 2026 07:30:00 GMT"):
+    for value in ("²", "\uff11\uff12", "-5", "1.5", "   ", "Wed, 99 Foo 2026 07:30:00 GMT"):
         assert parse_retry_after(value) is None, value
 
 
@@ -324,6 +326,17 @@ def test_fetch_follows_a_redirect_like_httpx():
 
 
 @respx.mock
+def test_fetch_cross_origin_hop_does_not_get_the_client_auth():
+    moved = "http://cdn.example.com/frame.png"
+    first = respx.get(URL).mock(return_value=httpx.Response(302, headers={"location": moved}))
+    hop = respx.get(moved).mock(return_value=_png())
+    with httpx.Client(auth=("u", "p")) as client:
+        assert Poller(client).fetch(URL) is not None
+    assert "authorization" in first.calls[0].request.headers
+    assert "authorization" not in hop.calls[0].request.headers
+
+
+@respx.mock
 def test_fetch_never_reads_a_large_redirect_body(client):
     chunks = iter([b"x" * 1024] * 10)
     respx.get(URL).mock(
@@ -358,10 +371,10 @@ def test_fetch_asks_for_and_accepts_only_uncompressed_bodies(client):
 
 
 @respx.mock
-def test_fetch_lets_configured_headers_choose_the_encoding(client):
+def test_fetch_always_asks_for_identity_encoding(client):
     route = respx.get(URL).mock(return_value=_png())
     Poller(client, headers={"accept-encoding": "br"}).fetch(URL)
-    assert route.calls[0].request.headers["accept-encoding"] == "br"
+    assert route.calls[0].request.headers["accept-encoding"] == "identity"
 
 
 class _Server(ThreadingHTTPServer):
@@ -372,7 +385,7 @@ class _Server(ThreadingHTTPServer):
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # keep-alive
     image = png_bytes(gradient())
-    routes = {
+    routes: ClassVar[dict] = {
         "/same.png": (304, "image/png", b""),
         "/error.png": (503, "text/plain", b"try later"),
         "/page.png": (200, "text/html", b"<h1>hi</h1>"),

@@ -26,7 +26,8 @@ def test_to_ink_palette_accepts_pure_inks_and_palette_mode():
     img.putpalette([c for ink in PURE_INKS for c in ink])
     img.paste(4, (0, 0, 5, 10))
     out = to_ink_palette(img)
-    assert out.getpixel((0, 0)) == 4 and out.getpixel((9, 0)) == 0
+    assert out.getpixel((0, 0)) == 4
+    assert out.getpixel((9, 0)) == 0
 
 
 def test_to_ink_palette_rejects_photos_and_off_palette_colours():
@@ -116,4 +117,5 @@ def test_prepare_turns_an_image_upright_by_its_exif_orientation():
     out = prepare(Image.open(buf), (20, 40))
     assert out.size == (20, 40)
     top, bottom = out.getpixel((10, 3)), out.getpixel((10, 36))
-    assert top[0] > top[2] and bottom[2] > bottom[0]  # the left half is now on top
+    assert top[0] > top[2]
+    assert bottom[2] > bottom[0]  # the left half is now on top

@@ -5,7 +5,7 @@ Two paths:
 * An image that already uses only the panel's inks (at most six colours, each close to
   one ink — e.g. a frame a server has dithered itself) is mapped to inky's pure palette
   so `set_image` passes it through untouched (`Dither.NONE`).
-* Anything else is returned as RGB, and inky Floyd–Steinberg-dithers it.
+* Anything else is returned as RGB, and inky Floyd-Steinberg-dithers it.
 """
 
 from __future__ import annotations

@@ -6,6 +6,7 @@
 import signal
 import threading
 import time
+from typing import ClassVar
 
 import httpx
 import pytest
@@ -269,7 +270,7 @@ BUTTON_CONFIG = f'url = "{URL}"\n[buttons]\nlong_press = "2s"\n[buttons.A]\npres
 
 
 class FakeGpioButtons:
-    instances: list = []
+    instances: ClassVar[list] = []
     fail = False
 
     def __init__(self, pins, long_press):

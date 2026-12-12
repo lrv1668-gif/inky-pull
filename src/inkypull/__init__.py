@@ -7,9 +7,9 @@ try:
 except PackageNotFoundError:
     __version__ = "0.0.0"
 
-from .config import Config, ConfigError, load  # noqa: E402
-from .display import FileDisplay, InkyDisplay, MemoryDisplay, open_display  # noqa: E402
-from .frame import Frame  # noqa: E402
+from .config import Config, ConfigError, load
+from .display import FileDisplay, InkyDisplay, MemoryDisplay, open_display
+from .frame import Frame
 
 __all__ = [
     "Config",

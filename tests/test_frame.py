@@ -163,7 +163,8 @@ def test_http_button_posts_then_refreshes(display, client):
         frame.press("B")
         assert frame._actions.wait_idle(5)
         # Wakes the loop, but doesn't force: the server may not have re-rendered yet.
-        assert frame._wake.is_set() and not frame._force
+        assert frame._wake.is_set()
+        assert not frame._force
         frame.poll_once()
         _settle(frame)
     assert json.loads(mode.calls[0].request.content) == {"mode": "toggle"}

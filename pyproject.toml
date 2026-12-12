@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "inkypull"
-version = "0.1.0"
+version = "0.2.0"
 description = "Pull an image from a URL and show it on a Pimoroni Inky e-paper display"
 readme = "README.md"
 license = "MIT"
@@ -52,7 +52,7 @@ line-length = 100
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "PT"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

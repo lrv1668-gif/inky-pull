@@ -46,7 +46,7 @@ class Frame:
         *,
         buttons: Buttons | None = None,
         client: httpx.Client | None = None,
-        state_dir: Path | None | bool = True,
+        state_dir: Path | bool | None = True,
         now: Callable[[], datetime] = datetime.now,
     ):
         self.config = config

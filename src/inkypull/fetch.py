@@ -87,9 +87,9 @@ class Poller:
         """`wait` (seconds) asks the server to long-poll: a conditional request gets `?wait=`,
         and a server that supports it holds the request until the image changes."""
         headers = httpx.Headers(self._headers)
-        if "accept-encoding" not in headers:
-            # A compressed body is decoded a whole chunk at a time, before the size cap
-            headers["Accept-Encoding"] = "identity"
+        # A compressed body is decoded a whole chunk at a time, before the size cap, and
+        # compressed replies are refused anyway, so a configured value could only cause failures.
+        headers["Accept-Encoding"] = "identity"
         target = httpx.URL(url)
         with self._lock:
             known = self._validators.get(url)
@@ -183,7 +183,11 @@ class Poller:
             hops += 1
             if hops > self._client.max_redirects:
                 raise FetchError(f"{url} redirected more than {self._client.max_redirects} times")
-            response = self._client.send(response.next_request, stream=True, follow_redirects=False)
+            # auth=None: the first send applied any client auth; httpx strips it on a cross-origin
+            # hop, and send() would otherwise re-apply it.
+            response = self._client.send(
+                response.next_request, stream=True, follow_redirects=False, auth=None
+            )
         return response
 
     def _read(
