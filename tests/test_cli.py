@@ -108,5 +108,6 @@ def test_doctor_reports_unexpected_config_error(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "load", boom)
     assert cli.main(["doctor", "-c", str(config)]) == 1
     out = capsys.readouterr().out
-    assert "✗ config" in out and "kaboom" in out
+    assert "✗ config" in out
+    assert "kaboom" in out
     assert seen == ["auto"]

@@ -56,4 +56,5 @@ def test_display_errors_reach_callback_and_worker_survives():
     worker.submit(_img("red"), errors.append)
     worker.wait_idle(5)
     worker.close(5)
-    assert isinstance(errors[0], OSError) and errors[1] is None
+    assert isinstance(errors[0], OSError)
+    assert errors[1] is None

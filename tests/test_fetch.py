@@ -3,6 +3,7 @@ import io
 import threading
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import ClassVar
 
 import httpx
 import pytest
@@ -131,7 +132,8 @@ def test_fetch_long_poll_keeps_the_urls_own_query(client):
     poller.fetch(url, wait=90)
     poller.fetch(url, wait=90)
     params = route.calls[1].request.url.params
-    assert params["mode"] == "daily" and params["wait"] == "90"
+    assert params["mode"] == "daily"
+    assert params["wait"] == "90"
 
 
 @respx.mock
@@ -166,7 +168,7 @@ def test_parse_retry_after_seconds_and_dates():
 
 
 def test_parse_retry_after_rejects_junk():
-    for value in ("²", "１２", "-5", "1.5", "   ", "Wed, 99 Foo 2026 07:30:00 GMT"):
+    for value in ("²", "\uff11\uff12", "-5", "1.5", "   ", "Wed, 99 Foo 2026 07:30:00 GMT"):
         assert parse_retry_after(value) is None, value
 
 
@@ -372,7 +374,7 @@ class _Server(ThreadingHTTPServer):
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # keep-alive
     image = png_bytes(gradient())
-    routes = {
+    routes: ClassVar[dict] = {
         "/same.png": (304, "image/png", b""),
         "/error.png": (503, "text/plain", b"try later"),
         "/page.png": (200, "text/html", b"<h1>hi</h1>"),
