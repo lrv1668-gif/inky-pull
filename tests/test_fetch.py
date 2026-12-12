@@ -326,6 +326,17 @@ def test_fetch_follows_a_redirect_like_httpx():
 
 
 @respx.mock
+def test_fetch_cross_origin_hop_does_not_get_the_client_auth():
+    moved = "http://cdn.example.com/frame.png"
+    first = respx.get(URL).mock(return_value=httpx.Response(302, headers={"location": moved}))
+    hop = respx.get(moved).mock(return_value=_png())
+    with httpx.Client(auth=("u", "p")) as client:
+        assert Poller(client).fetch(URL) is not None
+    assert "authorization" in first.calls[0].request.headers
+    assert "authorization" not in hop.calls[0].request.headers
+
+
+@respx.mock
 def test_fetch_never_reads_a_large_redirect_body(client):
     chunks = iter([b"x" * 1024] * 10)
     respx.get(URL).mock(
@@ -360,10 +371,10 @@ def test_fetch_asks_for_and_accepts_only_uncompressed_bodies(client):
 
 
 @respx.mock
-def test_fetch_lets_configured_headers_choose_the_encoding(client):
+def test_fetch_always_asks_for_identity_encoding(client):
     route = respx.get(URL).mock(return_value=_png())
     Poller(client, headers={"accept-encoding": "br"}).fetch(URL)
-    assert route.calls[0].request.headers["accept-encoding"] == "br"
+    assert route.calls[0].request.headers["accept-encoding"] == "identity"
 
 
 class _Server(ThreadingHTTPServer):
