@@ -191,7 +191,7 @@ def cmd_test_buttons(args) -> int:
     pins = dict(DEFAULT_PINS)
     path = args.config or find_config_path()
     if path:
-        pins.update({name: b.pin for name, b in load(path).buttons.items()})
+        pins = load(path).pins
     buttons = GpioButtons(pins, 1.0)
     print("Watching " + ", ".join(f"{n}=GPIO{p}" for n, p in pins.items()) + " — Ctrl-C to stop")
     buttons.start(lambda name, long: print(f"{name} {'long press' if long else 'press'}"))

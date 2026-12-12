@@ -84,6 +84,8 @@ class Config:
     state_dir: Path | None = None
     long_press: float = 1.0
     buttons: dict[str, Button] = field(default_factory=dict)
+    # Resolved GPIO pin for every button A-D, including those with no action table.
+    pins: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_PINS))
 
     @property
     def sources(self) -> tuple[str, ...]:
@@ -172,14 +174,16 @@ def parse(data: dict[str, Any]) -> Config:
     buttons_table = data.pop("buttons", {})
     if not isinstance(buttons_table, dict):
         raise ConfigError("`[buttons]` must be a table")
-    kwargs["long_press"], kwargs["buttons"] = _parse_buttons(buttons_table)
+    kwargs["long_press"], kwargs["buttons"], kwargs["pins"] = _parse_buttons(buttons_table)
 
     if data:
         raise ConfigError(f"unknown setting(s): {', '.join(sorted(data))}")
     return Config(**kwargs)
 
 
-def _parse_buttons(table: dict[str, Any]) -> tuple[float, dict[str, Button]]:
+def _parse_buttons(
+    table: dict[str, Any],
+) -> tuple[float, dict[str, Button], dict[str, int]]:
     table = dict(table)
     long_press = parse_duration(table.pop("long_press", 1.0), "buttons.long_press")
     pins = dict(DEFAULT_PINS)
@@ -212,7 +216,7 @@ def _parse_buttons(table: dict[str, Any]) -> tuple[float, dict[str, Button]]:
         if spec:
             raise ConfigError(f"{where}: unknown field(s) {', '.join(sorted(spec))}")
         buttons[name] = Button(pin=pins[name], press=press, long_press=held)
-    return long_press, buttons
+    return long_press, buttons, pins
 
 
 def _parse_action(spec: Any, where: str) -> Action:
