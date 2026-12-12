@@ -40,6 +40,19 @@ journalctl -u inkypull -f
 
 It's a service rather than a cron job because it listens for button presses between refreshes. If you don't need buttons, `inkypull once` from cron or a systemd timer works too.
 
+## Upgrading
+
+On an existing Pi install (0.1.x to 0.2.0), stop the service, then:
+
+```bash
+~/.virtualenvs/pimoroni/bin/pip install --upgrade git+https://github.com/lrv1668-gif/inky-pull.git
+~/.virtualenvs/pimoroni/bin/inkypull doctor
+```
+
+- Run `doctor` before restarting: config validation is stricter now. `rotate` must be an integer, the HTTP method must be GET, POST, PUT, PATCH or DELETE, and the driver and background colour are checked.
+- Check your buttons with `inkypull test-buttons`: debounce now uses gpiod's kernel debounce.
+- The systemd unit now sets `TimeoutStopSec=90`. Copy `systemd/inkypull.service` again, or add it with `sudo systemctl edit inkypull`, then `sudo systemctl daemon-reload && sudo systemctl restart inkypull`.
+
 ## Usage
 
 ```text
