@@ -8,6 +8,7 @@ import pytest
 import respx
 from conftest import gradient, png_bytes
 
+import inkypull.frame
 from inkypull import Frame, MemoryDisplay
 from inkypull.config import parse
 
@@ -441,6 +442,49 @@ def test_image_dropped_by_stop_is_fetched_again_after_restart(client, tmp_path):
         try:
             assert _wait_for(lambda: len(calls) == 2)
             frame.stop()  # SIGTERM while image 2 is on its way
+        finally:
+            release.set()
+            poll.join(5)
+            display.gate.set()  # image 1 finishes, and its callback saves the state
+    assert len(display.shown) == 1
+
+    # After a restart, image 2 is fetched again rather than taken as already shown
+    route.side_effect = lambda request: (
+        httpx.Response(304) if request.headers.get("if-none-match") == '"2"' else second
+    )
+    display = MemoryDisplay((160, 120))
+    with _frame(display, client, tmp_path) as frame:
+        assert frame.poll_once()
+        _settle(frame)
+    assert len(display.shown) == 1
+
+
+@respx.mock
+def test_image_dropped_by_stop_during_prepare_is_fetched_again_after_restart(
+    client, tmp_path, monkeypatch
+):
+    second = _png(gradient((100, 100)), etag='"2"')
+    route = respx.get(URL).mock(side_effect=[_png(etag='"1"'), second])
+    display = _SlowDisplay((160, 120))
+    with _frame(display, client, tmp_path) as frame:
+        assert frame.poll_once()  # image 1 starts its (slow) refresh
+        real_prepare, preparing, release = (
+            inkypull.frame.prepare,
+            threading.Event(),
+            threading.Event(),
+        )
+
+        def slow_prepare(*args, **kwargs):
+            preparing.set()
+            release.wait(10)
+            return real_prepare(*args, **kwargs)
+
+        monkeypatch.setattr("inkypull.frame.prepare", slow_prepare)
+        poll = threading.Thread(target=frame.poll_once)
+        poll.start()
+        try:
+            assert preparing.wait(5)
+            frame.stop()  # SIGTERM while image 2 is being prepared
         finally:
             release.set()
             poll.join(5)

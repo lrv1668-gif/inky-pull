@@ -143,7 +143,8 @@ class Frame:
             )
         except Exception:
             # Otherwise the next poll is a 304 that clears the error and never shows it
-            self._poller.forget(url)
+            with self._lock:
+                self._poller.forget(url)
             raise
         self._succeeded()  # only now: a failing image mustn't reset the count each poll
         log.info("new image from %s", url)
@@ -354,6 +355,9 @@ class Frame:
 
         if self._stop.is_set():
             log.debug("stopping; not drawing %s", key)
+            if on_fail:
+                with self._lock:  # as if the refresh failed: don't save it as known
+                    on_fail()
             return
         with self._lock:
             self._queued = key
