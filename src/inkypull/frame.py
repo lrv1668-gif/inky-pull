@@ -114,25 +114,30 @@ class Frame:
             log.debug("source changed while fetching %s; dropping it", url)
             return False
 
-        with self._lock:
-            self._failures = 0
-            self.last_error = None
         if fetched is None:
             log.debug("unchanged: %s", url)
+            self._succeeded()
             return False
 
         key = f"url:{url}#{fetched.digest}"
         if not force and key in (self._on_panel, self._queued):
+            self._succeeded()
             return False
         c = self.config
-        image = prepare(
-            fetched.image,
-            self.size,
-            fit=c.fit,
-            background=c.background,
-            rotate=c.rotate,
-            portrait_rotate=c.portrait_rotate,
-        )
+        try:
+            image = prepare(
+                fetched.image,
+                self.size,
+                fit=c.fit,
+                background=c.background,
+                rotate=c.rotate,
+                portrait_rotate=c.portrait_rotate,
+            )
+        except Exception:
+            # Otherwise the next poll is a 304 that clears the error and never shows it
+            self._poller.forget(url)
+            raise
+        self._succeeded()  # only now: a failing image mustn't reset the count each poll
         log.info("new image from %s", url)
         self._submit(image, key, on_fail=lambda: self._poller.forget(url))
         return True
@@ -150,12 +155,23 @@ class Frame:
                 force, self._force = self._force, False
             delay = c.poll_interval
             if force or not in_quiet_hours(c.quiet_hours, self._now().time()):
-                started = time.monotonic()
-                changed = self.poll_once(force=force, long_poll=bool(c.long_poll))
-                delay = self.next_delay(time.monotonic() - started, changed)
+                delay = self._poll(force)
             if delay > 0:
                 self._wake.wait(delay)
             self._wake.clear()
+
+    def _poll(self, force: bool) -> float:
+        """The loop's poll; returns how long to sleep after it. Never raises, so a bad image
+        or a bug can't kill the service (and have systemd restart it over and over)."""
+        c = self.config
+        started = time.monotonic()
+        try:
+            changed = self.poll_once(force=force, long_poll=bool(c.long_poll))
+        except Exception as e:
+            log.exception("polling %s failed", self.url)
+            self._failed(e)
+            return c.poll_interval  # not next_delay: the Retry-After may be from a good answer
+        return self.next_delay(time.monotonic() - started, changed)
 
     def next_delay(self, elapsed: float, changed: bool) -> float:
         """How long to sleep after a poll that took `elapsed` seconds.
@@ -251,17 +267,23 @@ class Frame:
             return
         self._actions.submit(action, f"button {name}{' (long)' if long else ''}")
 
-    def _failed(self, error: FetchError, show_errors: bool) -> None:
+    def _succeeded(self) -> None:
+        with self._lock:
+            self._failures = 0
+            self.last_error = None
+
+    def _failed(self, error: Exception, show_errors: bool = True) -> None:
+        message = str(error) or type(error).__name__
         with self._lock:
             self._failures += 1
-            self.last_error = str(error)
+            self.last_error = message
             failures = self._failures
             nothing_shown = self._on_panel is None and self._queued is None
-        log.warning("%s (failure %d)", error, failures)
+        log.warning("%s (failure %d)", message, failures)
         if not show_errors:
             return
         if failures >= self.config.error_after:
-            self._submit_once(screens.unreachable(self.size, self.url, str(error)), "screen:error")
+            self._submit_once(screens.unreachable(self.size, self.url, message), "screen:error")
         elif nothing_shown:
             self._submit_once(screens.welcome(self.size, self.url), "screen:welcome")
 
