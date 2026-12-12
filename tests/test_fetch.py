@@ -1,4 +1,5 @@
 import gzip
+import io
 import threading
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -7,7 +8,7 @@ import httpx
 import pytest
 import respx
 from conftest import gradient, png_bytes
-from PIL import Image
+from PIL import Image, ImageFile
 
 import inkypull.fetch as fetch_module
 from inkypull.fetch import FetchError, Poller, parse_retry_after
@@ -416,3 +417,65 @@ def test_fetch_reuses_the_connection_after_responses_it_doesnt_use():
         server.shutdown()
         server.server_close()
     assert server.connections == 1
+
+
+def _jpeg(size, format="JPEG", **params):
+    buf = io.BytesIO()
+    Image.new("RGB", size, (128, 128, 128)).save(buf, format, **params)
+    return httpx.Response(200, content=buf.getvalue(), headers={"content-type": "image/jpeg"})
+
+
+@respx.mock
+def test_fetch_refuses_too_many_pixels_before_decoding(client, monkeypatch):
+    loads, real_load = [], ImageFile.ImageFile.load
+
+    def load(self):
+        loads.append(self.size)
+        return real_load(self)
+
+    monkeypatch.setattr(ImageFile.ImageFile, "load", load)
+    respx.get(URL).mock(return_value=_png())
+    with pytest.raises(FetchError, match="320x240 image; the most we decode is 76799 pixels"):
+        Poller(client, max_pixels=320 * 240 - 1).fetch(URL)
+    assert loads == []
+
+
+@respx.mock
+def test_fetch_accepts_an_image_at_the_pixel_limit(client):
+    respx.get(URL).mock(return_value=_png())
+    assert Poller(client, max_pixels=320 * 240).fetch(URL).image.size == (320, 240)
+
+
+@pytest.mark.parametrize(
+    ("size", "drafted"),
+    [
+        ((640, 400), (320, 200)),
+        ((400, 640), (200, 320)),
+        ((400, 300), (200, 150)),  # under twice the target, but over the pixel limit
+    ],
+)
+@respx.mock
+def test_fetch_decodes_a_large_jpeg_at_reduced_scale(client, monkeypatch, size, drafted):
+    monkeypatch.setattr(fetch_module, "JPEG_DRAFT", (300, 200))
+    respx.get(URL).mock(return_value=_jpeg(size))
+    assert Poller(client, max_pixels=100_000).fetch(URL).image.size == drafted
+
+
+@respx.mock
+def test_fetch_drafts_an_mpo_like_a_jpeg(client, monkeypatch):
+    # Phones and cameras often embed a preview image, which makes the file an MPO
+    monkeypatch.setattr(fetch_module, "JPEG_DRAFT", (300, 200))
+    mpo = _jpeg((640, 400), "MPO", save_all=True, append_images=[Image.new("RGB", (64, 40))])
+    respx.get(URL).mock(return_value=mpo)
+    fetched = Poller(client, max_pixels=100_000).fetch(URL)
+    assert (fetched.image.format, fetched.image.size) == ("MPO", (320, 200))
+
+
+@pytest.mark.parametrize(
+    ("size", "drafted"),
+    [((6000, 4000), (3000, 2000)), ((5472, 3648), (2736, 1824))],  # 24 and 20 MP photos
+)
+@respx.mock
+def test_fetch_decodes_a_camera_photo_at_half_size(client, size, drafted):
+    respx.get(URL).mock(return_value=_jpeg(size))
+    assert Poller(client).fetch(URL).image.size == drafted

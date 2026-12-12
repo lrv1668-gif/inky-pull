@@ -1,5 +1,7 @@
+import io
+
 from conftest import gradient, ink_stripes
-from PIL import Image
+from PIL import ExifTags, Image
 
 from inkypull.image import PURE_INKS, prepare, preview, to_ink_palette
 
@@ -79,3 +81,39 @@ def test_prepare_pad_background_must_be_an_ink_to_keep_the_ink_path():
 
 def test_prepare_ink_image_with_no_padding_ignores_off_ink_background():
     assert _inky_skips_dither(prepare(ink_stripes((800, 600)), PANEL, background="#808080"))
+
+
+def test_prepare_makes_no_full_size_copy(monkeypatch):
+    big = Image.new("RGB", (3200, 2400), (128, 128, 128))
+    copied, real_copy = [], Image.Image.copy
+
+    def copy(self):
+        copied.append(self.size)
+        return real_copy(self)
+
+    monkeypatch.setattr(Image.Image, "copy", copy)
+    out = prepare(big, PANEL)
+    assert (out.mode, out.size) == ("RGB", PANEL)
+    assert big.size not in copied
+
+
+def test_prepare_result_outlives_the_callers_image():
+    buf = io.BytesIO()
+    Image.new("RGB", PANEL, (128, 128, 128)).save(buf, "PNG")
+    with Image.open(buf) as img:
+        out = prepare(img, PANEL)
+    assert out is not img
+    assert out.getpixel((0, 0)) == (128, 128, 128)
+
+
+def test_prepare_turns_an_image_upright_by_its_exif_orientation():
+    img = Image.new("RGB", (40, 20), (200, 100, 50))
+    img.paste((50, 100, 200), (20, 0, 40, 20))  # right half blue
+    exif = Image.Exif()
+    exif[ExifTags.Base.Orientation] = 6  # shown turned 90° clockwise
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", exif=exif.tobytes())
+    out = prepare(Image.open(buf), (20, 40))
+    assert out.size == (20, 40)
+    top, bottom = out.getpixel((10, 3)), out.getpixel((10, 36))
+    assert top[0] > top[2] and bottom[2] > bottom[0]  # the left half is now on top

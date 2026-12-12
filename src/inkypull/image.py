@@ -10,7 +10,7 @@ Two paths:
 
 from __future__ import annotations
 
-from PIL import Image, ImageColor, ImageOps
+from PIL import ExifTags, Image, ImageColor, ImageOps
 
 # Spectra 6 inks in inky's colour order: black, white, yellow, red, blue, green.
 # Measured on a real panel and white-balanced so paper white is #fff.
@@ -56,17 +56,21 @@ def prepare(
     rotate: int | str = 0,
     portrait_rotate: int = 90,
 ) -> Image.Image:
-    """Rotate and fit `image` to `size`; return an ink-palette image or RGB."""
-    image = ImageOps.exif_transpose(image)
-    image = _rotate(image, size, rotate, portrait_rotate)
-    rgb = image.convert("RGB")
+    """Rotate and fit `image` to `size`; return an ink-palette image or RGB (never `image`
+    itself). Avoids full-size copies: a large image is only copied when it must change."""
+    upright = _exif_transpose(image)
+    upright = _rotate(upright, size, rotate, portrait_rotate)
+    rgb = upright if upright.mode == "RGB" else upright.convert("RGB")
     mapping = _ink_map(rgb)
     resample = Image.Resampling.LANCZOS if mapping is None else Image.Resampling.NEAREST
     fitted = _fit(rgb, size, fit, ImageColor.getrgb(background), resample)
     if fitted is not rgb:
         # Resizing or padding can change the colour set (e.g. a non-ink background).
         mapping = _ink_map(fitted)
-    return fitted if mapping is None else _to_palette(fitted, mapping)
+    if mapping is not None:
+        return _to_palette(fitted, mapping)
+    # The caller may close its image (e.g. `with Image.open(...)`) once we return
+    return fitted.copy() if fitted is image else fitted
 
 
 def to_ink_palette(image: Image.Image) -> Image.Image | None:
@@ -128,6 +132,14 @@ def _nearest_ink(colour: tuple[int, int, int]) -> int | None:
             if dist < best_dist:
                 best, best_dist = i, dist
     return best
+
+
+def _exif_transpose(image: Image.Image) -> Image.Image:
+    """ImageOps.exif_transpose, minus the full-size copy it makes of an upright image."""
+    image.load()
+    if image.getexif().get(ExifTags.Base.Orientation, 1) in range(2, 9):
+        return ImageOps.exif_transpose(image)
+    return image
 
 
 def _rotate(image: Image.Image, size: tuple[int, int], rotate: int | str, portrait: int):
